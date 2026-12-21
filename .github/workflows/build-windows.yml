@@ -2,7 +2,10 @@ name: Build Windows installer
 
 # Produces a real NSIS installer on a Windows runner:
 #   renderer (vite) -> Electron shell (esbuild) -> Python agent (PyInstaller) -> installer (electron-builder)
-# The PyInstaller step cannot be cross-compiled, which is why this must run on windows-latest.
+# PyInstaller cannot cross-compile, which is why this must run on windows-latest.
+#
+# Each build phase is its own step so a failure names the phase. The tail of the build log is
+# posted as a commit comment on failure, because run logs are otherwise awkward to retrieve.
 
 on:
   push:
@@ -12,7 +15,8 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write   # needed to post the failure log as a commit comment
+  actions: read
 
 concurrency:
   group: build-windows-${{ github.ref }}
@@ -22,6 +26,8 @@ jobs:
   checks:
     name: Typecheck, UI tests, backend contract tests
     runs-on: windows-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -47,6 +53,8 @@ jobs:
   build:
     name: Freeze agent and build installer
     runs-on: windows-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
 
@@ -60,31 +68,59 @@ jobs:
           python-version: "3.11"
 
       - name: Show tool versions
+        shell: pwsh
         run: |
-          node --version
-          npm --version
-          python --version
+          node --version; npm --version; python --version
 
       - name: Install Node dependencies
-        run: npm ci --no-audit --no-fund
+        shell: pwsh
+        run: |
+          npm ci --no-audit --no-fund 2>&1 | Tee-Object -FilePath build.log -Append
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Install Python backend dependencies and PyInstaller
+        shell: pwsh
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install -r backend/requirements-windows.txt pyinstaller
-          pyinstaller --version
+          python -m pip install --upgrade pip 2>&1 | Tee-Object -FilePath build.log -Append
+          python -m pip install -r backend/requirements-windows.txt pyinstaller 2>&1 | Tee-Object -FilePath build.log -Append
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pyinstaller --version 2>&1 | Tee-Object -FilePath build.log -Append
 
-      - name: Build renderer, freeze the agent, build the NSIS installer
-        run: npm run dist
+      - name: Phase 1 - renderer (vite)
+        shell: pwsh
+        run: |
+          npm run build:renderer 2>&1 | Tee-Object -FilePath build.log -Append
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Phase 2 - Electron shell (esbuild)
+        shell: pwsh
+        run: |
+          npm run build:electron 2>&1 | Tee-Object -FilePath build.log -Append
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Phase 3 - freeze the Python agent (PyInstaller)
+        shell: pwsh
+        run: |
+          npm run agent:freeze 2>&1 | Tee-Object -FilePath build.log -Append
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path 'dist-agent/stonic-agent/stonic-agent.exe')) {
+            "Frozen agent executable is missing at dist-agent/stonic-agent/stonic-agent.exe" | Tee-Object -FilePath build.log -Append
+            exit 1
+          }
+
+      - name: Phase 4 - NSIS installer (electron-builder)
+        shell: pwsh
+        run: |
+          npx electron-builder --win nsis 2>&1 | Tee-Object -FilePath build.log -Append
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Verify the installer was produced
         shell: pwsh
         run: |
           $exe = Get-ChildItem -Path release -Filter *.exe -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
           if (-not $exe) { throw "No installer was produced in release/" }
-          Get-ChildItem -Path release -File | Select-Object Name, Length
-          $exe.FullName | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
-          "ARTIFACT_EXE=$($exe.Name)" | Out-File -FilePath $env:GITHUB_ENV -Append
+          Get-ChildItem -Path release -File | Select-Object Name, Length | Format-Table -AutoSize | Out-String | Write-Host
+          "**Installer:** ``$($exe.Name)`` ($([math]::Round($exe.Length/1MB,1)) MB)" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
 
       - name: Upload installer
         uses: actions/upload-artifact@v4
@@ -96,13 +132,30 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Upload PyInstaller diagnostics (only on failure)
+      # Run logs live on a storage host that is not always reachable from the maintainer's toolbox,
+      # so failures are also written to a commit comment on the pushed SHA (readable via the API).
+      - name: Report failure diagnostics
         if: failure()
+        shell: pwsh
+        run: |
+          $body = "**Windows build failed** — run ${{ github.run_number }} (${{ github.sha }})"
+          if (Test-Path build.log) {
+            $tail = (Get-Content build.log -Tail 200) -join "`n"
+            if ($tail.Length -gt 60000) { $tail = $tail.Substring($tail.Length - 60000) }
+            $body += "`n`n``````text`n$tail`n``````"
+          } else {
+            $body += "`n`n(no build.log was captured)"
+          }
+          $payload = @{ body = $body } | ConvertTo-Json -Depth 4
+          $payload | gh api --method POST "repos/${{ github.repository }}/commits/${{ github.sha }}/comments" --input - | Out-Null
+
+      - name: Upload build log
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: pyinstaller-logs-${{ github.run_number }}
+          name: build-log-${{ github.run_number }}
           path: |
+            build.log
             build/pyinstaller/**/*.txt
-            build/pyinstaller/**/*.toc
           if-no-files-found: ignore
           retention-days: 7
