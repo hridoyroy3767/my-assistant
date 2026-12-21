@@ -47,7 +47,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Electron build failed.' }
 
 Write-Host 'Freezing the Python agent for Windows...'
 $env:PATH = "$(Split-Path $Py);$env:PATH"
-& $Py -m PyInstaller --noconfirm --clean --onedir --name stonic-agent --distpath dist-agent --workpath build\pyinstaller --specpath build\pyinstaller --paths backend --collect-all google.genai --collect-all numpy --hidden-import stonic_agent.gen1_api --hidden-import stonic_agent.voice_live backend\run_agent.py
+& $Py -m PyInstaller --noconfirm --clean --onedir --name stonic-agent --distpath dist-agent --workpath build\pyinstaller --specpath build\pyinstaller --paths backend --collect-all google.genai --collect-all numpy --collect-all sounddevice --hidden-import sounddevice --hidden-import _sounddevice --hidden-import stonic_agent.gen1_api --hidden-import stonic_agent.voice_live backend\run_agent.py
 if ($LASTEXITCODE -ne 0) { throw 'PyInstaller failed.' }
 if (-not (Test-Path 'dist-agent\stonic-agent\stonic-agent.exe')) { throw 'Expected backend executable was not created at dist-agent\stonic-agent\stonic-agent.exe.' }
 

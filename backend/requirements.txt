@@ -7,3 +7,4 @@ websockets>=12
 psutil>=6
 sounddevice>=0.4.6,<1.0
 numpy>=1.26,<3.0
+google-genai>=2.8,<3      # Gemini Live voice (voice_live.py imports google.genai)
