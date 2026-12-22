@@ -216,6 +216,16 @@ jobs:
               --target "${{ github.sha }}" --repo "$env:GITHUB_REPOSITORY" | Out-Null
           }
           gh release upload latest-build $files --clobber --repo "$env:GITHUB_REPOSITORY"
+          # Remove files from older versions: --clobber only replaces identically named assets, so
+          # without this the rolling page would slowly collect every previous installer.
+          $keep = @($files | ForEach-Object { Split-Path $_ -Leaf })
+          $existing = gh release view latest-build --json assets --jq '.assets[].name' --repo "$env:GITHUB_REPOSITORY"
+          foreach ($name in @($existing)) {
+            if ($name -and ($keep -notcontains $name)) {
+              gh release delete-asset latest-build $name -y --repo "$env:GITHUB_REPOSITORY"
+              "Removed stale asset $name from latest-build" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+            }
+          }
           "**Rolling pre-release:** latest-build refreshed ($($files.Count) file(s))." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
 
       - name: Report failure diagnostics
