@@ -1,21 +1,35 @@
 name: Build Windows installer
 
-# Produces a real NSIS installer on a Windows runner:
-#   renderer (vite) -> Electron shell (esbuild) -> Python agent (PyInstaller) -> installer (electron-builder)
-# PyInstaller cannot cross-compile, which is why this must run on windows-latest.
+# Builds, on a Windows runner:
+#   renderer (vite) -> Electron shell (esbuild) -> Python agent (PyInstaller)
+#   -> NSIS installer (electron-builder) -> portable folder + zip
+# PyInstaller cannot cross-compile, hence windows-latest.
 #
-# Each build phase is its own step so a failure names the phase. The tail of the build log is
-# posted as a commit comment on failure, because run logs are otherwise awkward to retrieve.
+# Releases
+#   * push to a branch            -> artifacts + a rolling pre-release named "latest-build"
+#                                    (one stable download page, overwritten every build)
+#   * push a tag like v1.0.1      -> permanent release for that version
+#   * manual "Run workflow"       -> optional release_tag input does the same by hand
+#
+# Each phase is its own step, and the tail of build.log is posted as a commit comment on
+# failure because run logs are served from a storage host that is not always reachable.
 
 on:
   push:
     branches:
       - "arena/**"
       - main
+    tags:
+      - "v*"
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag to publish (e.g. v1.0.1). Leave empty to only build artifacts."
+        required: false
+        default: ""
 
 permissions:
-  contents: write   # needed to post the failure log as a commit comment
+  contents: write   # release publishing + failure commit comments
   actions: read
 
 concurrency:
@@ -51,7 +65,7 @@ jobs:
           python -m pytest tests/test_gen1_api.py -q
 
   build:
-    name: Freeze agent and build installer
+    name: Freeze agent, build installer and portable zip
     runs-on: windows-latest
     env:
       GH_TOKEN: ${{ github.token }}
@@ -67,10 +81,13 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Show tool versions
+      - name: Show tool versions and app version
         shell: pwsh
         run: |
           node --version; npm --version; python --version
+          $v = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          "APP_VERSION=$v" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "App version: $v"
 
       - name: Install Node dependencies
         shell: pwsh
@@ -114,26 +131,78 @@ jobs:
           npx electron-builder --win nsis 2>&1 | Tee-Object -FilePath build.log -Append
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+      - name: Phase 5 - portable folder and zip (no installation needed)
+        shell: pwsh
+        run: |
+          npx electron-builder --win dir 2>&1 | Tee-Object -FilePath build.log -Append
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path 'release/win-unpacked')) { throw "release/win-unpacked was not produced" }
+          $zip = "release/StonicAI-Portable-$env:APP_VERSION.zip"
+          Compress-Archive -Path 'release/win-unpacked/*' -DestinationPath $zip -CompressionLevel Optimal -Force
+          "PORTABLE_ZIP=$zip" | Out-File -FilePath $env:GITHUB_ENV -Append
+          Get-Item $zip | Select-Object Name, Length | Format-Table -AutoSize | Out-String | Write-Host
+
       - name: Verify the installer was produced
         shell: pwsh
         run: |
           $exe = Get-ChildItem -Path release -Filter *.exe -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
           if (-not $exe) { throw "No installer was produced in release/" }
+          "INSTALLER_EXE=$($exe.FullName)" | Out-File -FilePath $env:GITHUB_ENV -Append
           Get-ChildItem -Path release -File | Select-Object Name, Length | Format-Table -AutoSize | Out-String | Write-Host
-          "**Installer:** ``$($exe.Name)`` ($([math]::Round($exe.Length/1MB,1)) MB)" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          "**Installer:** ``$($exe.Name)`` ($([math]::Round($exe.Length/1MB,1)) MB)  " | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+          "**Portable zip:** ``$env:APP_VERSION``" | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
 
-      - name: Upload installer
+      - name: Upload installer and portable zip as artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: StonicAI-Setup-${{ github.run_number }}
+          name: StonicAI-${{ env.APP_VERSION }}-build-${{ github.run_number }}
           path: |
             release/*.exe
+            release/*.zip
             release/*.blockmap
           if-no-files-found: error
           retention-days: 30
 
-      # Run logs live on a storage host that is not always reachable from the maintainer's toolbox,
-      # so failures are also written to a commit comment on the pushed SHA (readable via the API).
+      # Permanent, versioned release: only for a pushed v* tag or an explicit manual input.
+      - name: Publish versioned release
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.release_tag != '')
+        shell: pwsh
+        run: |
+          $tag = "${{ inputs.release_tag }}"
+          if (-not $tag) { $tag = "${{ github.ref_name }}" }
+          $files = @(Get-ChildItem release -Filter *.exe -File | ForEach-Object { $_.FullName }) +
+                   @(Get-ChildItem release -Filter *.zip -File | ForEach-Object { $_.FullName })
+          $notes = "Automatic Windows build of Stonic AI $tag.`n`nCommit: ${{ github.sha }}`nBuilt by GitHub Actions on windows-latest.`nUnsigned installer: Windows SmartScreen may warn (More info -> Run anyway). Voice is experimental and off by default."
+          # Re-runs of the same tag must not fail: update the existing release instead of creating it twice.
+          gh release view $tag --repo "$env:GITHUB_REPOSITORY" *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag $files --clobber --repo "$env:GITHUB_REPOSITORY"
+          } else {
+            git rev-parse -q --verify "refs/tags/$tag" | Out-Null
+            if ($LASTEXITCODE -eq 0) {
+              gh release create $tag $files --title "Stonic AI $tag" --notes $notes --repo "$env:GITHUB_REPOSITORY" | Out-Null
+            } else {
+              gh release create $tag $files --title "Stonic AI $tag" --notes $notes --target "${{ github.sha }}" --repo "$env:GITHUB_REPOSITORY" | Out-Null
+            }
+          }
+          "**Release:** $tag published with $($files.Count) file(s)." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
+      # Rolling download page for branch pushes: one pre-release, overwritten every build.
+      - name: Refresh rolling "latest-build" pre-release
+        if: github.ref_type == 'branch'
+        shell: pwsh
+        run: |
+          $files = @(Get-ChildItem release -Filter *.exe -File | ForEach-Object { $_.FullName }) +
+                   @(Get-ChildItem release -Filter *.zip -File | ForEach-Object { $_.FullName })
+          gh release view latest-build --repo "$env:GITHUB_REPOSITORY" *> $null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create latest-build --prerelease --title "Latest build (automatic)" `
+              --notes "Rolling pre-release. Overwritten on every push to a working branch. Installer + portable zip. Unsigned; voice is experimental and off by default." `
+              --target "${{ github.sha }}" --repo "$env:GITHUB_REPOSITORY" | Out-Null
+          }
+          gh release upload latest-build $files --clobber --repo "$env:GITHUB_REPOSITORY"
+          "**Rolling pre-release:** latest-build refreshed ($($files.Count) file(s))." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
       - name: Report failure diagnostics
         if: failure()
         shell: pwsh
