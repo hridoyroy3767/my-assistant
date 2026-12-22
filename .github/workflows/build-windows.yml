@@ -128,8 +128,18 @@ jobs:
       - name: Phase 4 - NSIS installer (electron-builder)
         shell: pwsh
         run: |
-          npx electron-builder --win nsis 2>&1 | Tee-Object -FilePath build.log -Append
+          # --publish never: electron-builder must not create its own draft release.
+          # Publishing is done explicitly in the "Publish versioned release" step.
+          npx electron-builder --win nsis --publish never 2>&1 | Tee-Object -FilePath build.log -Append
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # electron-builder names the file "Stonic AI Setup <version>.exe" (spaces). Rename it to a
+          # space-free, predictable name so the artifact and the release asset always match.
+          $produced = Get-ChildItem release -Filter *.exe -File | Sort-Object Length -Descending | Select-Object -First 1
+          $cleanName = "StonicAI-Setup-$env:APP_VERSION.exe"
+          if ($produced -and $produced.Name -ne $cleanName) {
+            Move-Item -Force $produced.FullName (Join-Path 'release' $cleanName)
+            "Renamed installer to $cleanName" | Tee-Object -FilePath build.log -Append
+          }
 
       - name: Phase 5 - portable folder and zip (no installation needed)
         shell: pwsh
@@ -170,19 +180,24 @@ jobs:
         run: |
           $tag = "${{ inputs.release_tag }}"
           if (-not $tag) { $tag = "${{ github.ref_name }}" }
-          $files = @(Get-ChildItem release -Filter *.exe -File | ForEach-Object { $_.FullName }) +
-                   @(Get-ChildItem release -Filter *.zip -File | ForEach-Object { $_.FullName })
+          $exe = Get-ChildItem release -Filter *.exe -File | Sort-Object Length -Descending | Select-Object -First 1
+          $zip = Get-ChildItem release -Filter *.zip -File | Select-Object -First 1
+          if (-not $exe -or -not $zip) { throw "Installer (.exe) or portable zip missing in release/" }
+          $files = @($exe.FullName, $zip.FullName)
+          $title = "Stonic AI $tag"
           $notes = "Automatic Windows build of Stonic AI $tag.`n`nCommit: ${{ github.sha }}`nBuilt by GitHub Actions on windows-latest.`nUnsigned installer: Windows SmartScreen may warn (More info -> Run anyway). Voice is experimental and off by default."
           # Re-runs of the same tag must not fail: update the existing release instead of creating it twice.
           gh release view $tag --repo "$env:GITHUB_REPOSITORY" *> $null
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag $files --clobber --repo "$env:GITHUB_REPOSITORY"
+            # Also normalise a release that was left as a draft (or with a bare tag title).
+            gh release edit $tag --title $title --draft=false --notes $notes --repo "$env:GITHUB_REPOSITORY"
           } else {
             git rev-parse -q --verify "refs/tags/$tag" | Out-Null
             if ($LASTEXITCODE -eq 0) {
-              gh release create $tag $files --title "Stonic AI $tag" --notes $notes --repo "$env:GITHUB_REPOSITORY" | Out-Null
+              gh release create $tag $files --title $title --notes $notes --repo "$env:GITHUB_REPOSITORY" | Out-Null
             } else {
-              gh release create $tag $files --title "Stonic AI $tag" --notes $notes --target "${{ github.sha }}" --repo "$env:GITHUB_REPOSITORY" | Out-Null
+              gh release create $tag $files --title $title --notes $notes --target "${{ github.sha }}" --repo "$env:GITHUB_REPOSITORY" | Out-Null
             }
           }
           "**Release:** $tag published with $($files.Count) file(s)." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append
