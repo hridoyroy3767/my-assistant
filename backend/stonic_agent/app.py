@@ -14,7 +14,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSock
 from fastapi.responses import JSONResponse, Response
 
 from . import __version__
-from .config import DEFAULT_SETTINGS, SECRET_NAMES, data_dir, get_secret, migrate_soul, secret_status, set_secret
+from .config import DEFAULT_SETTINGS, SECRET_NAMES, data_dir, get_secret, migrate_soul, migrate_voice, secret_status, set_secret
 from .conversation import TASK_PREFIX, build_messages, looks_like_action, wants_task
 from .db import DB, uid
 from .events import EventBus
@@ -39,6 +39,10 @@ class Core:
         soul = migrate_soul(self._settings.get("soul"))
         if soul != (self._settings.get("soul") or {}):
             self._settings["soul"] = soul; self.db.set_setting("soul", soul)   # one-time language upgrade
+        voice = migrate_voice(self._settings)
+        for key in ("gemini_model", "gemini_voice"):
+            if voice[key] != self._settings.get(key):
+                self._settings[key] = voice[key]; self.db.set_setting(key, voice[key])   # voice defaults from the AURA spec
         self.primary, self.sub = ModelClient(self.settings, "primary"), ModelClient(self.settings, "sub")
         self.memory = Memory(self.db, self.bus.emit)
         self.registry = Registry()

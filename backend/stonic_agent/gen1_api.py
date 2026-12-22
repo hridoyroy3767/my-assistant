@@ -98,7 +98,7 @@ FIELDS = {  # contract path -> (flat core setting, validator)
     "providers.geminiLive.modelId": ("gemini_model", _str(200)), "providers.geminiLive.voice": ("gemini_voice", _str(60)),
     "providers.geminiLive.vadSensitivity": ("gemini_vad", _enum("low", "medium", "high")), "providers.geminiLive.allowInterruption": ("gemini_barge_in", _bool),
     "providers.geminiLive.inputDeviceId": ("audio_input_device", _dev), "providers.geminiLive.outputDeviceId": ("audio_output_device", _dev),
-    "voice.enabled": ("voice_enabled", _bool),
+    "voice.enabled": ("voice_enabled", _bool), "voice.openingLine": ("voice_opening_line", _bool),
     "memory.automatic": ("memory_automatic", _bool), "memory.retentionDays": ("retention_days", _retention), "memory.categories": ("memory_categories", _cats),
     "computerUse.enabled": ("computer_enabled", _bool), "computerUse.screenObservation": ("screen_observation", _bool),
     "computerUse.overlaysEnabled": ("overlays_enabled", _bool), "computerUse.activityPillEnabled": ("overlay_pill", _bool),
@@ -119,7 +119,7 @@ def settings_view(core) -> dict:
                           "tavily": {"searchDepth": s["tavily_search_depth"], "maxResults": s["tavily_max_results"], "includeDomains": s["tavily_include_domains"], "excludeDomains": s["tavily_exclude_domains"]},
                           "geminiLive": {"modelId": s["gemini_model"], "voice": s["gemini_voice"], "vadSensitivity": s["gemini_vad"], "allowInterruption": s["gemini_barge_in"],
                                          "inputDeviceId": s["audio_input_device"] or None, "outputDeviceId": s["audio_output_device"] or None}},
-            "voice": {"enabled": s["voice_enabled"]},
+            "voice": {"enabled": s["voice_enabled"], "openingLine": s["voice_opening_line"]},
             "memory": {"automatic": s["memory_automatic"], "retentionDays": s["retention_days"] or None, "categories": s["memory_categories"]},
             "computerUse": {"enabled": s["computer_enabled"], "screenObservation": s["screen_observation"], "overlaysEnabled": s["overlays_enabled"],
                             "activityPillEnabled": s["overlay_pill"], "screenOutlineEnabled": s["overlay_outline"], "customCursorEnabled": s["overlay_cursor"],
@@ -602,6 +602,13 @@ def mount_gen1(app, core, auth, token: str) -> None:
         raise ApiErr(404, "NOT_FOUND", "Unknown provider.")
 
     # ---- audio devices ---------------------------------------------------------------------------------
+    @r.get("/v1/audio/voices", dependencies=A)
+    async def audio_voices():
+        from .voice_prompt import DEFAULT_LIVE_MODEL, DEFAULT_VOICE, PREBUILT_VOICES, voice_options
+        s = core.settings()
+        return {"voices": voice_options(s["gemini_voice"]), "names": list(PREBUILT_VOICES), "default": DEFAULT_VOICE,
+                "model": s["gemini_model"], "model_default": DEFAULT_LIVE_MODEL}
+
     @r.get("/v1/audio/devices", dependencies=A)
     async def audio_devices():
         from .voice_live import list_audio_devices

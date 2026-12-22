@@ -128,6 +128,19 @@ def test_02_settings_contract_and_validation(env):
     env.c.put("/v1/settings", json={"ui": {"reducedMotion": False}})
     assert env.ev.wait(lambda e: e["type"] == "settings.changed")
 
+def test_02b_voice_spec_contract(env):
+    """The voice picker/defaults come from the AURA spec the owner supplied."""
+    v = env.c.get("/v1/audio/voices").json()
+    assert "Kore" in v["names"] and v["default"] == "Kore"
+    assert v["model_default"] == "models/gemini-3.8-live"
+    assert any(o["current"] for o in v["voices"])
+    s = env.c.get("/v1/settings").json()["settings"]
+    assert s["voice"]["openingLine"] is True                       # Bengali greeting by default
+    env.c.put("/v1/settings", json={"voice": {"openingLine": False}})
+    assert env.c.get("/v1/settings").json()["settings"]["voice"]["openingLine"] is False
+    env.c.put("/v1/settings", json={"voice": {"openingLine": True}})
+
+
 def test_03_start_failure_is_honest_then_start_ok(env):
     r = env.c.post("/v1/agent/start"); assert r.status_code == 409
     err = r.json()["error"]; assert err["code"] == "NOT_CONFIGURED" and err["settings_link"] == "settings/providers" and "model ID" in err["message"]

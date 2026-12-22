@@ -5,6 +5,7 @@ import asyncio, logging, time
 import numpy as np
 from typing import AsyncIterator, Protocol
 from .redact import redact as redact_text
+from .voice_prompt import DEFAULT_OPENING_LINE, DEFAULT_VOICE, build_voice_instruction, normalise_live_model
 
 log = logging.getLogger("stonic.voice")
 
@@ -103,7 +104,7 @@ class GeminiLiveSession:
         except ImportError as e: raise VoiceError("The Gemini Live SDK is not installed (pip install google-genai).", code="SDK_MISSING") from e
         sens = {"low": "START_SENSITIVITY_LOW", "medium": None, "high": "START_SENSITIVITY_HIGH"}[self.vad]
         aad = types.AutomaticActivityDetection(**({"start_of_speech_sensitivity": sens} if sens else {}))
-        cfg = types.LiveConnectConfig(response_modalities=["AUDIO"], system_instruction=self.soul + "\nYou are only the voice. For every request call the ask_stonic tool and speak its result faithfully; never invent results.",
+        cfg = types.LiveConnectConfig(response_modalities=["AUDIO"], system_instruction=self.soul,
             speech_config=types.SpeechConfig(voice_config=types.VoiceConfig(prebuilt_voice_config=types.PrebuiltVoiceConfig(voice_name=self.voice))),
             input_audio_transcription=types.AudioTranscriptionConfig(), output_audio_transcription=types.AudioTranscriptionConfig(),
             tools=[types.Tool(function_declarations=[types.FunctionDeclaration(**{**self.TOOL, "parameters": types.Schema(type="OBJECT", properties={"request": types.Schema(type="STRING")}, required=["request"])})])],
@@ -120,6 +121,14 @@ class GeminiLiveSession:
             ls = str(last).lower(); hint = (" The network handshake with Google timed out 3 times — check VPN/proxy/antivirus web shield or try another network." if "timed out" in ls else " Google does not offer this model for Live to this key — use Test connection in Settings to see the Live models your key can use." if "404" in ls else " The key was rejected — check the key and that the Gemini API is enabled for its project." if any(c in ls for c in ("401", "403", "invalid")) else "")
             raise ProviderError(f"Gemini Live connection failed: {redact_text(str(last))[:300]}.{hint}", code="PROVIDER_ERROR") from last
         self._types = types
+    async def send_text(self, text: str):
+        """Speak first: the opening line is sent as realtime text input (as the AURA spec does)."""
+        try:
+            await self.session.send_realtime_input(text=text)
+        except (AttributeError, TypeError):
+            from google.genai import types
+            await self.session.send_client_content(turns=types.Content(role="user", parts=[types.Part(text=text)]), turn_complete=False)
+
     async def send_audio(self, pcm):
         await self.session.send_realtime_input(audio=self._types.Blob(data=pcm, mime_type=f"audio/pcm;rate={IN_RATE}"))
     async def receive(self):
@@ -167,13 +176,15 @@ class VoiceService:
 
     async def _default_factory(self) -> LiveSession:
         g = self.settings_fn()["providers"]["geminiLive"]; s = self.soul_fn()
-        return GeminiLiveSession(self.secrets.get("geminiLive", "api_key") or "", g["modelId"], g["voice"], g["vadSensitivity"], f"{s['identity']}\n{s['style']}")
+        return GeminiLiveSession(self.secrets.get("geminiLive", "api_key") or "", normalise_live_model(g["modelId"]),
+                                 (g["voice"] or DEFAULT_VOICE).strip(), g["vadSensitivity"], build_voice_instruction(s))
 
     async def start(self, verify_timeout: float = 5.0) -> None:
         """Opens session + mic, then waits for REAL audio frames. Raises (and cleans up) on failure."""
         g = self.settings_fn()["providers"]["geminiLive"]
         try:
             self.session = await self.session_factory(); await self.session.connect(); self.bus.emit("voice.session_opened", {})
+            await self._send_opening()
             self.speaker.start(g["outputDeviceId"]); self.mic_device = g["inputDeviceId"]; self.frames = 0; self.last_frame = 0.0; self.queue = asyncio.Queue(maxsize=50)
             try: self.mic.start(asyncio.get_running_loop(), self.queue, self.mic_device)
             except Exception as e: raise StonicError(f"Microphone could not be opened: {type(e).__name__}: {e}", code="MIC_UNAVAILABLE", hint="Check Windows Settings → Privacy → Microphone and the input device in Settings → Voice.") from e
@@ -185,6 +196,14 @@ class VoiceService:
             self.bus.emit("voice.audio_started", {"device": self.mic_device})
         except BaseException:
             await self.stop(); raise
+
+    async def _send_opening(self) -> None:
+        """Ask the model to greet first, in Bengali, so the session never opens with silence."""
+        if not self.settings_fn().get("voice_opening_line", True) or not self.session: return
+        send = getattr(self.session, "send_text", None)
+        if not send: return
+        try: await send(DEFAULT_OPENING_LINE); self.bus.emit("voice.opening_sent", {})
+        except Exception as e: log.warning("opening line could not be sent: %s", str(e)[:150])
 
     async def stop(self) -> None:
         self.running = False

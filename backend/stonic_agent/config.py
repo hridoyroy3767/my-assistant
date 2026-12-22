@@ -28,8 +28,9 @@ DEFAULT_SETTINGS = {
     "headlines_feed_url": "",
     "search_provider": "duckduckgo",
     # --- settings surfaced by the Gen 1 UI (all enforced by the backend, none cosmetic) ---
-    "gemini_model": "",                   # Gemini Live model (voice). Picked from the models the user's key can actually use.
-    "gemini_voice": "Puck",
+    "gemini_model": "models/gemini-3.8-live",   # Gemini Live model (voice). Test connection lists the Live models the key can use.
+    "gemini_voice": "Kore",
+    "voice_opening_line": True,
     "gemini_vad": "medium",
     "gemini_barge_in": True,
     "audio_input_device": "",
@@ -67,6 +68,16 @@ SECRET_NAMES = ("provider_api_key", "stt_api_key", "search_api_key", "gemini_api
 # The wording older builds shipped as the default. It invited Hinglish/English drift, so an
 # existing install is upgraded once to the current default (see migrate_soul).
 OLD_DEFAULT_LANGUAGE = "Match the user's language (Hinglish is fine)"
+
+def migrate_voice(settings: dict) -> dict:
+    """Fill voice fields that older builds left empty (an empty stored value wins over the default)."""
+    from .voice_prompt import DEFAULT_LIVE_MODEL, DEFAULT_VOICE
+    out = dict(settings)
+    if not str(out.get("gemini_model") or "").strip():
+        out["gemini_model"] = DEFAULT_LIVE_MODEL
+    if not str(out.get("gemini_voice") or "").strip():
+        out["gemini_voice"] = DEFAULT_VOICE
+    return out
 
 def migrate_soul(soul: dict | None) -> dict:
     """Upgrade a stored soul that still carries the old default language sentence."""

@@ -29,7 +29,9 @@ function TestBtn({ id, before, onPick }: { id: string; before?: () => Promise<bo
     {r?.live_models && onPick && (r.live_models.length ? <div style={{ marginTop: 10 }}><div style={{ color: "var(--text-soft)", font: "600 11px var(--sans)", marginBottom: 6 }}>Models your key can use — click to select:</div><div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>{r.live_models.map((m: string) => <button key={m} className="mini" onClick={() => { onPick(m); }}>{m}</button>)}</div></div> : r.models_error ? null : <div className="hl-note">The provider returned an empty model list for this key.</div>)}{onPick && r && r.live_models == null && <div className="hl-note" style={{ marginTop: 10 }}>No model list was fetched. Save the API key first (press <b>SAVE</b> next to the key field), then press Test connection again.</div>}{onPick && r?.models_error && <div className="hl-note" style={{ marginTop: 10 }}>Could not list models: {String(r.models_error)}. Check the endpoint URL and the saved API key.</div>}</div>;
 }
 function Providers() {
-  const s = useSet(); const [d, setD] = useState<any>(null); useEffect(() => { if (s) setD(JSON.parse(JSON.stringify(s.providers))); }, [s]);
+  const s = useSet(); const [d, setD] = useState<any>(null); const [voices, setVoices] = useState<any>(null);
+  useEffect(() => { if (s) setD(JSON.parse(JSON.stringify(s.providers))); }, [s]);
+  useEffect(() => { get("/v1/audio/voices").then(setVoices).catch(() => {}); }, []);
   if (!d) return null; const up = (k: string, f: string, v: any) => setD({ ...d, [k]: { ...d[k], [f]: v } });
   const save = async () => { if (await saveSettings({ providers: d })) toast("Provider settings saved."); };
   const saveQuiet = () => saveSettings({ providers: d });
@@ -42,8 +44,10 @@ function Providers() {
     <Field label="Timeout (s)"><input className="smallin" type="number" value={d.nemotron.timeoutSeconds} onChange={(e) => up("nemotron", "timeoutSeconds", +e.target.value)} /></Field>
     <Field label="Sub-agent model ID (optional)" hint="Used for delegated sub-agents. Leave empty to work without sub-agents. Test connection lists the models your key can use."><input className="smallin" value={d.nemotron.subModelId} onChange={(e) => up("nemotron", "subModelId", e.target.value)} /></Field><TestBtn id="nemotron" before={saveQuiet} onPick={pickNem} /></div>
     <div className="card" style={{ marginBottom: 18 }}><h4>Gemini Live — voice</h4>
-      <Field label="Live model ID" hint="Click Test connection — STONIC asks Google which Live models your key can use and lets you pick one."><input className="smallin" value={d.geminiLive.modelId} onChange={(e) => up("geminiLive", "modelId", e.target.value)} /></Field>
-      <Secret provider="geminiLive" label="API key" /><Field label="Voice"><input className="smallin" value={d.geminiLive.voice} onChange={(e) => up("geminiLive", "voice", e.target.value)} /></Field><TestBtn id="geminiLive" before={saveQuiet} onPick={pickLive} /></div>
+      <Field label="Live model ID" hint={`Default: ${voices?.model_default || "models/gemini-3.8-live"}. Click Test connection — STONIC asks Google which Live models your key can use and lets you pick one.`}><input className="smallin" value={d.geminiLive.modelId} placeholder="models/gemini-3.8-live" onChange={(e) => up("geminiLive", "modelId", e.target.value)} /></Field>
+      <Secret provider="geminiLive" label="API key" />
+      <Field label="Voice" hint={`Prebuilt Gemini Live voice. Default: ${voices?.default || "Kore"} (warm; good for Bengali). Applies the next time you press START AI.`}><select className="smallin" value={d.geminiLive.voice} onChange={(e) => up("geminiLive", "voice", e.target.value)}>{Array.from(new Set([...(voices?.names || []), d.geminiLive.voice].filter(Boolean))).map((n: any) => <option key={n} value={n}>{n}</option>)}</select></Field>
+      <TestBtn id="geminiLive" before={saveQuiet} onPick={pickLive} /></div>
     <div className="card" style={{ marginBottom: 18 }}><h4>Tavily — internet research</h4><Secret provider="tavily" label="API key" />
       <Field label="Search depth"><select className="smallin" value={d.tavily.searchDepth} onChange={(e) => up("tavily", "searchDepth", e.target.value)}><option>basic</option><option>advanced</option></select></Field>
       <Field label="Max results"><input className="smallin" type="number" min={1} max={20} value={d.tavily.maxResults} onChange={(e) => up("tavily", "maxResults", +e.target.value)} /></Field>
@@ -57,6 +61,7 @@ function Voice() {
     <Field label="Input device"><select className="smallin" value={g.inputDeviceId ?? ""} onChange={(e) => saveSettings({ providers: { geminiLive: { inputDeviceId: e.target.value || null } } })}><option value="">System default</option>{dev?.inputs.map((d: any) => <option key={d.id} value={d.id}>{d.name}</option>)}</select></Field>
     <Field label="Output device"><select className="smallin" value={g.outputDeviceId ?? ""} onChange={(e) => saveSettings({ providers: { geminiLive: { outputDeviceId: e.target.value || null } } })}><option value="">System default</option>{dev?.outputs.map((d: any) => <option key={d.id} value={d.id}>{d.name}</option>)}</select></Field>
     <Field label="Voice activity sensitivity"><select className="smallin" value={g.vadSensitivity} onChange={(e) => saveSettings({ providers: { geminiLive: { vadSensitivity: e.target.value } } })}><option>low</option><option>medium</option><option>high</option></select></Field>
+    <Field label="Bengali greeting when the session opens" hint="STONIC greets you in Bangla as soon as the Live session is up (the AURA voice spec's opening line)."><Toggle on={s.voice.openingLine !== false} label="Opening line" set={(v) => saveSettings({ voice: { openingLine: v } })} /></Field>
     <Field label="Allow interruption (barge-in)"><Toggle on={g.allowInterruption} label="Barge-in" set={(v) => saveSettings({ providers: { geminiLive: { allowInterruption: v } } })} /></Field>
     <div className="hl-note">Device changes apply the next time you press START AI. Live input level and frame counts are in System Status while the AI is running (currently {agent.state}).</div></div>;
 }
