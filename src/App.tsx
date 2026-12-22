@@ -19,6 +19,8 @@ function Banner() {
 export function App() {
   const route = useStore((s) => s.route), toastS = useStore((s) => s.toast); const vp = useRef<HTMLDivElement>(null); const [scale, setScale] = useState(1); const [off, setOff] = useState({ x: 0, y: 0 });
   useEffect(() => { initBridge(); }, []);
+  const theme = useStore((s) => s.settings?.ui?.theme || "dark");
+  useEffect(() => { document.documentElement.dataset.theme = theme === "light" ? "light" : "dark"; }, [theme]);
   useLayoutEffect(() => { const fit = () => { const w = window.innerWidth, h = window.innerHeight, s = Math.min(w / W, h / H); setScale(s); setOff({ x: (w - W * s) / 2, y: (h - H * s) / 2 }); }; fit(); window.addEventListener("resize", fit); return () => window.removeEventListener("resize", fit); }, []);
   useEffect(() => { const k = (e: KeyboardEvent) => { if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "d") { e.preventDefault(); go("status"); } else if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "t") { e.preventDefault(); go("tasks"); } else if (e.ctrlKey && e.key === ",") { e.preventDefault(); go("settings"); } else if (e.key === "Escape" && store.get().route !== "home") go("home"); }; window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); }, []);
   const page = route === "memory" ? <MemoryPage /> : route === "skills" ? <SkillsPage /> : route === "soul" ? <SoulPage /> : route === "settings" ? <SettingsPage /> : route === "status" ? <StatusPage /> : route === "tasks" ? <TasksPage /> : route === "logs" ? <LogsPage /> : null;

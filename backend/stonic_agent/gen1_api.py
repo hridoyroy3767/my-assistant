@@ -109,6 +109,7 @@ FIELDS = {  # contract path -> (flat core setting, validator)
     "limits.maxConcurrentTasks": ("max_concurrent_tasks", _int(1, 8)), "limits.maxConcurrentSubagents": ("max_subagents", _int(1, 8)),
     "limits.maxReplans": ("max_replans", _int(0, 6)),
     "ui.reducedMotion": ("reduced_motion", _bool), "ui.autoConnectOnSend": ("auto_connect_on_send", _bool),
+    "ui.theme": ("ui_theme", _enum("dark", "light")), "ui.fastChat": ("fast_chat", _bool),
 }
 
 def settings_view(core) -> dict:
@@ -125,7 +126,7 @@ def settings_view(core) -> dict:
                             "monitorIndex": s["monitor_index"], "emergencyStopShortcut": s["emergency_stop_shortcut"], "confirmHighRisk": s["confirm_high_risk"]},
             "startup": {"launchAtLogin": s["launch_at_login"], "startAgentOnLaunch": s["start_agent_on_launch"]},
             "limits": {"maxConcurrentTasks": s["max_concurrent_tasks"], "maxConcurrentSubagents": s["max_subagents"], "maxReplans": s["max_replans"]},
-            "ui": {"reducedMotion": s["reduced_motion"], "autoConnectOnSend": s["auto_connect_on_send"]}}
+            "ui": {"reducedMotion": s["reduced_motion"], "autoConnectOnSend": s["auto_connect_on_send"], "theme": s["ui_theme"], "fastChat": s["fast_chat"]}}
 
 def flatten_patch(patch: dict) -> dict:
     flat, errors = {}, []
@@ -191,6 +192,7 @@ def translate(core, ev: dict, tx: dict) -> list[dict]:
         if snap["state"] == tx["last"]: return []
         prev, tx["last"] = tx["last"], snap["state"]
         return [mk("agent.state_changed", {"from": prev, "to": snap["state"], "reason": snap["reason"], "error": snap["error"], "voice_active": snap["voice_active"]})]
+    if t == "chat.delta": return [mk("chat.delta", d)]        # streamed token for the live transcript
     if t == "chat.message":
         if d.get("role") != "assistant": return []
         return [mk("chat.message_complete", {"conversation_id": d["chat_id"], "message_id": d["id"], "content": d["content"], "tools": [], "task_id": d.get("task_id")})]

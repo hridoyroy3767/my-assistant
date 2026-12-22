@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse, Response
 
 from . import __version__
 from .config import DEFAULT_SETTINGS, SECRET_NAMES, data_dir, get_secret, migrate_soul, secret_status, set_secret
+from .conversation import TASK_PREFIX, build_messages, looks_like_action, wants_task
 from .db import DB, uid
 from .events import EventBus
 from .memory import Memory
@@ -103,12 +104,70 @@ class Core:
         if not chat_id: return []
         return list(reversed(self.db.q("SELECT role,content FROM messages WHERE chat_id=? ORDER BY ts DESC LIMIT 10", (chat_id,))))
 
+    def _emit_delta(self, chat_id: str, message_id: str, delta: str) -> None:
+        self.bus.emit("chat.delta", {"message_id": message_id, "delta": delta, "conversation_id": chat_id})
+
+    async def quick_reply(self, chat_id: str, text: str, history: list[dict]) -> dict | None:
+        """One small streaming call for ordinary conversation.
+
+        Returns None when the model decided the message needs the planner ("TASK: ..."), so the
+        caller can run the normal tool path without the user ever seeing the hand-off.
+        """
+        soul = self._settings.get("soul") or {}
+        memories = []
+        try: memories = [m["text"] for m in self.memory.search(text, 4)]
+        except Exception: pass
+        msgs = build_messages(soul, history, text, memories)
+        row = self.add_message(chat_id, "assistant", "", emit=False)
+        head, streamed = "", False
+
+        async def on_delta(d: str) -> None:
+            nonlocal head, streamed
+            if streamed:
+                self._emit_delta(chat_id, row["id"], d); return
+            head += d
+            probe = head.lstrip().upper()
+            if wants_task(head) or TASK_PREFIX.startswith(probe):
+                return                      # still could be a TASK: hand-off: keep buffering
+            streamed = True
+            self._emit_delta(chat_id, row["id"], head); head = ""
+
+        try:
+            out = await self.primary.chat(msgs, temperature=0.7, max_tokens=700, on_delta=on_delta)
+        except ProviderError:
+            self.db.x("DELETE FROM messages WHERE id=?", (row["id"],)); raise
+        full = (out or "").strip()
+        if wants_task(full):
+            self.db.x("DELETE FROM messages WHERE id=?", (row["id"],))
+            return None
+        full = full or "…"
+        if not streamed:
+            self._emit_delta(chat_id, row["id"], full)
+        self.db.x("UPDATE messages SET content=? WHERE id=?", (full, row["id"]))
+        msg = {**row, "content": full}
+        self.bus.emit("chat.message", msg)      # the UI bridge turns this into chat.message_complete
+        return {"chat_id": chat_id, "kind": "reply", "message": msg}
+
     async def chat_turn(self, text: str, chat_id: str | None, emit_error: bool = True) -> dict:
         """One user message -> reply, control action, or a durable task. Shared by the legacy /chat and the Gen 1 /v1/chat routes."""
         if not chat_id or not self.db.one("SELECT 1 FROM chats WHERE id=?", (chat_id,)): chat_id = self.new_chat()
         history = self.recent_messages(chat_id)
         self.add_message(chat_id, "user", text)
         if len(history) == 0: self.db.x("UPDATE chats SET title=? WHERE id=?", (text[:40], chat_id))
+        if self._settings.get("fast_chat", True) and not looks_like_action(text):
+            # Small talk: one short streaming call instead of the full planner round trip.
+            self._interpreting += 1; self.refresh_orb()
+            try:
+                fast = await self.quick_reply(chat_id, text, history)
+            except ProviderError as e:
+                self.on_provider_problem(e)
+                m = self.add_message(chat_id, "assistant", f"I couldn't reach the model ({e.kind}): {e}", emit=emit_error)
+                return {"chat_id": chat_id, "kind": "error", "message": m, "provider_error": e}
+            finally:
+                self._interpreting -= 1; self.refresh_orb()
+            if fast:
+                self.runtime_issue = ""; self.refresh_orb()
+                return fast
         self._interpreting += 1; self.refresh_orb()
         try:
             active = self.db.q("SELECT id,goal,status FROM tasks WHERE status NOT IN ('completed','failed','cancelled') ORDER BY created DESC LIMIT 8")

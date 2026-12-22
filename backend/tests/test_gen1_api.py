@@ -9,7 +9,7 @@ from fastapi import FastAPI, Request
 from websockets.sync.client import connect
 
 TMP = Path(tempfile.mkdtemp())
-os.environ.update(STONIC_DATA_DIR=str(TMP / "data"), STONIC_TOKEN="testtoken")
+os.environ.update(STONIC_DATA_DIR=str(TMP / "data"), STONIC_TOKEN="testtoken", STONIC_FAST_CHAT="0")
 SECRET = "nvapi-FAKEKEYFORTESTS123456"
 PORT_FAKE, PORT_API = 18981, 18982
 
@@ -20,6 +20,16 @@ async def _models(): return {"data": [{"id": "primary-model"}, {"id": "sub-model
 async def _chat(req: Request):
     b = await req.json(); msgs = b["messages"]; last = msgs[-1]["content"]; sysm = msgs[0]["content"]
     out = lambda o: {"choices": [{"message": {"content": json.dumps(o)}}]}
+    if "How you talk" in sysm:      # fast conversational path (conversation.STYLE)
+        said = "হ্যালো! আমি ভালো আছি, তুমি কেমন আছো?" if ("কেমন" in last or "হ্যালো" in last) else "Sure thing."
+        if b.get("stream"):
+            from fastapi.responses import StreamingResponse
+            async def gen():
+                for i in range(0, len(said), 4):
+                    yield ("data: " + json.dumps({"choices": [{"delta": {"content": said[i:i + 4]}}]}) + "\n\n").encode()
+                yield b"data: [DONE]\n\n"
+            return StreamingResponse(gen(), media_type="text/event-stream")
+        return {"choices": [{"message": {"content": said}}]}
     if "Extract ONLY durable" in sysm: return out({"memories": [{"text": "User likes reports on Desktop", "kind": "preference", "provenance": "observed", "confidence": 0.6}]})
     if "Write the final answer" in sysm: return out({"summary": "SYNTH: report written."})
     if "The earlier plan hit a problem" in sysm: return out({"kind": "reply", "text": "giving up"})
@@ -105,7 +115,7 @@ def test_02_settings_contract_and_validation(env):
                  "providers.geminiLive.vadSensitivity", "providers.geminiLive.allowInterruption", "providers.geminiLive.inputDeviceId", "providers.tavily.searchDepth", "providers.tavily.includeDomains",
                  "voice.enabled", "memory.automatic", "memory.categories", "memory.retentionDays", "computerUse.enabled", "computerUse.screenObservation", "computerUse.overlaysEnabled",
                  "computerUse.activityPillEnabled", "computerUse.screenOutlineEnabled", "computerUse.customCursorEnabled", "computerUse.monitorIndex", "computerUse.emergencyStopShortcut",
-                 "startup.launchAtLogin", "startup.startAgentOnLaunch", "limits.maxConcurrentTasks", "limits.maxConcurrentSubagents", "ui.reducedMotion", "ui.autoConnectOnSend"]:
+                 "startup.launchAtLogin", "startup.startAgentOnLaunch", "limits.maxConcurrentTasks", "limits.maxConcurrentSubagents", "ui.reducedMotion", "ui.autoConnectOnSend", "ui.theme", "ui.fastChat"]:
         cur = s
         for k in path.split("."): assert k in cur, f"missing {path}"; cur = cur[k]
     assert set(d["secrets"]) == {"nemotron", "geminiLive", "tavily"} and d["data_root"] and d["secret_protection"]
@@ -143,6 +153,26 @@ def test_05_chat_reply_and_conversations(env):
     assert any(c["id"] == r["conversation_id"] for c in env.c.get("/v1/conversations").json()["conversations"])
     assert env.c.post("/v1/chat", json={"text": "  "}).status_code == 422 and env.c.get("/v1/conversations/nope/messages").status_code == 404
     env.c.delete(f"/v1/conversations/{r['conversation_id']}"); assert not any(c["id"] == r["conversation_id"] for c in env.c.get("/v1/conversations").json()["conversations"])
+
+def test_05b_fast_small_talk_streams(env):
+    """Small talk takes one small streaming call: deltas arrive, then one message_complete."""
+    env.c.put("/v1/settings", json={"ui": {"fastChat": True}})
+    try:
+        mark = len(env.ev.items)
+        r = env.c.post("/v1/chat", json={"text": "হ্যালো, কেমন আছো?"}); assert r.status_code == 200, r.text
+        body = r.json(); assert body["kind"] == "reply", body
+        assert "ভালো" in body["content"], body["content"]           # Bengali answer, not an echo of the question
+        done = env.ev.wait(lambda e: e["type"] == "chat.message_complete" and (e.get("payload") or {}).get("message_id") == body["message_id"])
+        assert done and done["payload"]["content"] == body["content"]
+        evs = env.ev.items[mark:]
+        deltas = [e for e in evs if e["type"] == "chat.delta" and (e.get("payload") or {}).get("message_id") == body["message_id"]]
+        assert len(deltas) >= 2, [e["type"] for e in evs]        # token-by-token, not one blocking blob
+        assert "".join((d.get("payload") or {})["delta"] for d in deltas) == body["content"]
+        # a PC request must still go to the planner, even with fast chat on
+        r = env.c.post("/v1/chat", json={"text": "hello"}); assert r.json()["kind"] == "reply"
+    finally:
+        env.c.put("/v1/settings", json={"ui": {"fastChat": False}})
+
 
 def test_06_task_lifecycle_memory_and_events(env):
     r = env.c.post("/v1/chat", json={"text": "report on AAPL"}).json(); tid = r["task_id"]; assert r["kind"] == "task" and r["content"] == "writing"

@@ -25,6 +25,7 @@ Rules:
 - Mark "sensitive":true for deleting many files, publishing/sending externally, purchases, account/security changes, or transferring sensitive data.
 - Set needs_synthesis=true when the final answer requires analysis/recommendation from gathered evidence (research, analytics, reports).
 - Be honest: if a tool is unavailable or a goal is impossible with these tools, say so in a reply instead of faking a plan.
+- "say" is one short, warm acknowledgement in the user's language — never a copy of their words ("On it." is enough).
 - Language: answer in the SAME language and script the user wrote in. Bengali -> Bengali in Bangla script (do not romanise it, do not answer in English); English -> English. Every "text"/"say" field follows this rule.
 Time now: {now} (epoch {epoch}). Desktop folders can be written as Desktop/, Documents/, Downloads/, Pictures/ prefixes.
 Sub-agents available: {subs}. If a separate sub-model is not configured, delegation may still run as an isolated worker on the primary model; do not claim delegation is impossible merely because the sub-model is empty."""

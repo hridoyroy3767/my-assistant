@@ -62,7 +62,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements-windows.txt pytest pytest-asyncio
-          python -m pytest tests/test_gen1_api.py tests/test_provider_compat.py -q
+          python -m pytest tests/test_gen1_api.py tests/test_provider_compat.py tests/test_conversation.py -q
 
   build:
     name: Freeze agent, build installer and portable zip

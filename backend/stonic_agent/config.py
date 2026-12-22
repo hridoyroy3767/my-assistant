@@ -48,6 +48,10 @@ DEFAULT_SETTINGS = {
     "launch_at_login": False,
     "start_agent_on_launch": False,
     "auto_connect_on_send": True,
+    "ui_theme": "dark",
+    # Ordinary conversation takes a single small streaming call (fast, human tone). Set
+    # STONIC_FAST_CHAT=0 to route every message through the planner instead.
+    "fast_chat": os.environ.get("STONIC_FAST_CHAT", "1").strip().lower() not in ("0", "false", "off", "no"),
     "soul": {
         "name": "Stonic",
         "identity": "A voice-first personal AI assistant that plans, acts on the user's PC and reports honestly.",

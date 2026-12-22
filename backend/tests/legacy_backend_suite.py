@@ -6,7 +6,10 @@ import httpx, uvicorn
 from fastapi import FastAPI, Request
 
 TMP = Path(tempfile.mkdtemp())
-os.environ.update(STONIC_DATA_DIR=str(TMP / "data"), STONIC_TOKEN="testtoken", STONIC_PROVIDER_API_KEY="nvapi-FAKEKEYFORTESTS123456")
+# This suite pins the planner/task contract, so it keeps every message on the planner path
+# (the product default routes ordinary small talk through a single fast streaming call).
+os.environ.update(STONIC_DATA_DIR=str(TMP / "data"), STONIC_TOKEN="testtoken", STONIC_PROVIDER_API_KEY="nvapi-FAKEKEYFORTESTS123456",
+                  STONIC_FAST_CHAT="0")
 
 # ---------------- fake provider ----------------
 fake = FastAPI(); seen = {"sub_calls": 0}

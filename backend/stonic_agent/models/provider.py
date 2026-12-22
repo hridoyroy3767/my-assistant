@@ -97,17 +97,27 @@ class ModelClient:
             try:
                 async with httpx.AsyncClient(timeout=timeout) as c:
                     if on_delta:
-                        out = []
+                        out, probe, plain = [], "", []
                         async with c.stream("POST", base + "/chat/completions", headers=self._headers(), json=body) as r:
                             if r.status_code >= 400:
                                 raise ProviderError(_classify(r.status_code), (await r.aread()).decode()[:300], r.status_code, _retry_after(r))
                             async for line in r.aiter_lines():
-                                if not line.startswith("data:"): continue
-                                payload = line[5:].strip()
-                                if payload == "[DONE]": break
-                                try: d = json.loads(payload)["choices"][0]["delta"].get("content") or ""
-                                except Exception: continue
-                                if d: out.append(d); await on_delta(d)
+                                if not probe:
+                                    if not line.strip(): continue
+                                    probe = line
+                                if probe.startswith("data:"):
+                                    if not line.startswith("data:"): continue
+                                    payload = line[5:].strip()
+                                    if payload == "[DONE]": break
+                                    try: d = json.loads(payload)["choices"][0]["delta"].get("content") or ""
+                                    except Exception: continue
+                                    if d: out.append(d); await on_delta(d)
+                                else:
+                                    plain.append(line)      # gateway ignored stream=true and sent plain JSON
+                        if probe and not probe.startswith("data:"):
+                            text = "\n".join(plain).strip()
+                            try: return json.loads(text)["choices"][0]["message"].get("content") or ""
+                            except Exception: raise ProviderError("bad_output", text[:300])
                         return "".join(out)
                     r = await c.post(base + "/chat/completions", headers=self._headers(), json=body)
                     if r.status_code >= 400:
