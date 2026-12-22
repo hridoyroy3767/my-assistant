@@ -14,7 +14,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSock
 from fastapi.responses import JSONResponse, Response
 
 from . import __version__
-from .config import DEFAULT_SETTINGS, SECRET_NAMES, data_dir, get_secret, secret_status, set_secret
+from .config import DEFAULT_SETTINGS, SECRET_NAMES, data_dir, get_secret, migrate_soul, secret_status, set_secret
 from .db import DB, uid
 from .events import EventBus
 from .memory import Memory
@@ -35,6 +35,9 @@ class Core:
         self.db = DB(self.data_dir / "stonic.db")
         self.bus = EventBus(self.db)
         self._settings = self.db.get_settings(DEFAULT_SETTINGS)
+        soul = migrate_soul(self._settings.get("soul"))
+        if soul != (self._settings.get("soul") or {}):
+            self._settings["soul"] = soul; self.db.set_setting("soul", soul)   # one-time language upgrade
         self.primary, self.sub = ModelClient(self.settings, "primary"), ModelClient(self.settings, "sub")
         self.memory = Memory(self.db, self.bus.emit)
         self.registry = Registry()

@@ -51,7 +51,7 @@ DEFAULT_SETTINGS = {
     "soul": {
         "name": "Stonic",
         "identity": "A voice-first personal AI assistant that plans, acts on the user's PC and reports honestly.",
-        "language": "Match the user's language (Hinglish is fine)",
+        "language": "Reply in the user's language and script (Bengali in Bangla script). Never switch to English on your own.",
         "style": "Concise, direct, honest about blockers and uncertainty.",
         "principles": "Never claim something is done without evidence.\nAsk before irreversible or sensitive actions.\nSay plainly when something is blocked or unknown.",
         "extra": "",
@@ -59,6 +59,17 @@ DEFAULT_SETTINGS = {
 }
 
 SECRET_NAMES = ("provider_api_key", "stt_api_key", "search_api_key", "gemini_api_key")
+
+# The wording older builds shipped as the default. It invited Hinglish/English drift, so an
+# existing install is upgraded once to the current default (see migrate_soul).
+OLD_DEFAULT_LANGUAGE = "Match the user's language (Hinglish is fine)"
+
+def migrate_soul(soul: dict | None) -> dict:
+    """Upgrade a stored soul that still carries the old default language sentence."""
+    soul = dict(soul or {})
+    if str(soul.get("language", "")).strip() == OLD_DEFAULT_LANGUAGE:
+        soul["language"] = DEFAULT_SETTINGS["soul"]["language"]
+    return soul
 
 def data_dir() -> Path:
     d = Path(os.environ.get("STONIC_DATA_DIR") or os.environ.get("STONIC_DATA_ROOT") or (Path.home() / ".stonic"))

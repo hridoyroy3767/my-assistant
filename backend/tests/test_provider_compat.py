@@ -79,3 +79,72 @@ async def test_chat_json_does_not_retry_other_errors(monkeypatch):
     with pytest.raises(ProviderError) as err:
         await c.chat_json([{"role": "user", "content": "hi"}])
     assert err.value.kind == "auth"
+
+
+# ---- 429 / 503 handling and actionable errors -------------------------------------------------------
+
+from stonic_agent.config import DEFAULT_SETTINGS as _DS, OLD_DEFAULT_LANGUAGE, migrate_soul
+from stonic_agent.models.provider import (
+    _JSON_MODE_BLOCKED,
+    ProviderError as _PE,
+    _build_body,
+    _friendly,
+    _retry_delay,
+)
+
+
+def test_retry_delay_respects_retry_after_and_caps():
+    assert _retry_delay(0) == 1                 # 2**0
+    assert _retry_delay(3) == 8                 # 2**3
+    assert _retry_delay(9) == 8                 # capped by the exponential ceiling
+    assert _retry_delay(0, 27) == 20            # never below Retry-After, but capped at 20 s
+    assert _retry_delay(0, None) == 1
+
+
+def test_error_carries_retry_after():
+    err = _PE("rate_limit", "quota", 429, 12.0)
+    assert (err.kind, err.status, err.retry_after) == ("rate_limit", 429, 12.0)
+
+
+def test_friendly_message_explains_what_to_do():
+    msg = _friendly("rate_limit", '{"error":"quota"}')
+    assert msg.startswith("The provider is rate limiting")
+    assert '{"error":"quota"}' in msg
+    assert _friendly("weird", "raw") == "raw"       # unknown kinds stay untouched
+
+
+def test_json_mode_is_dropped_for_a_model_that_rejected_it(monkeypatch):
+    monkeypatch.setattr("stonic_agent.models.provider._JSON_MODE_BLOCKED", set())
+    from stonic_agent.models import provider as prov
+
+    body = prov._build_body("https://x/v1", "m", [], temperature=0, max_tokens=10, json_mode=True, stream=False)
+    assert body["response_format"] == {"type": "json_object"}
+
+    prov._JSON_MODE_BLOCKED.add(("https://x/v1", "m"))     # provider said 400 once
+    body = prov._build_body("https://x/v1", "m", [], temperature=0, max_tokens=10, json_mode=True, stream=False)
+    assert "response_format" not in body
+    # a different model on the same endpoint is still tried with JSON mode
+    body = prov._build_body("https://x/v1", "other", [], temperature=0, max_tokens=10, json_mode=True, stream=False)
+    assert "response_format" in body
+
+
+# ---- language upgrade for existing installs ---------------------------------------------------------
+
+def test_old_default_language_is_upgraded():
+    soul = migrate_soul({"name": "Stonic", "language": OLD_DEFAULT_LANGUAGE})
+    assert soul["language"] == _DS["soul"]["language"]
+    assert "Bengali" in soul["language"]
+    assert soul["name"] == "Stonic"
+
+
+def test_a_users_own_language_choice_is_never_overwritten():
+    mine = {"language": "always answer in Bengali"}
+    assert migrate_soul(mine) == mine
+    assert migrate_soul(None) == {}
+
+
+def test_planner_prompt_contains_the_language_rule():
+    from stonic_agent.planner import REPLAN, SYSTEM
+    assert "SAME language and script" in SYSTEM
+    assert "Bangla script" in SYSTEM
+    assert "language" in REPLAN.lower()

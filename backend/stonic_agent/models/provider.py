@@ -2,6 +2,7 @@
 Exact model IDs come from Settings; nothing is guessed or substituted."""
 import asyncio
 import json
+import logging
 import re
 from typing import Awaitable, Callable
 
@@ -9,10 +10,46 @@ import httpx
 
 from ..config import get_secret
 
+log = logging.getLogger("stonic.provider")
+
+# A provider that rejected JSON mode once (per endpoint+model) should not cost a wasted round trip again.
+_JSON_MODE_BLOCKED: set[tuple[str, str]] = set()
+
+# Plain-language hints so a failure in the UI says what to do, not just what the provider answered.
+HINTS = {
+    "rate_limit": "The provider is rate limiting this key (free tiers allow only a few requests per minute). Wait a few seconds, or pick a lighter model in Settings -> Providers.",
+    "auth": "The provider rejected the API key. Re-save it in Settings -> Providers.",
+    "not_found": "The provider does not recognise this model or URL. Pick a model from the Test connection list.",
+    "server": "The provider had a temporary server error; retrying usually helps.",
+    "timeout": "The model did not answer in time. Raise Timeout (s) or use a faster model.",
+}
+
+def _friendly(kind: str, detail: str) -> str:
+    hint = HINTS.get(kind)
+    return f"{hint} Provider said: {detail}" if hint else detail
+
+def _build_body(base: str, model: str, messages: list[dict], *, temperature: float, max_tokens: int,
+                json_mode: bool, stream: bool) -> dict:
+    body: dict = {"model": model, "messages": messages, "temperature": temperature, "max_tokens": max_tokens}
+    if json_mode and (base, model) not in _JSON_MODE_BLOCKED:
+        body["response_format"] = {"type": "json_object"}
+    if stream: body["stream"] = True
+    return body
+
+def _retry_delay(attempt: int, retry_after: float | None = None) -> float:
+    """Exponential backoff that never contradicts the provider's Retry-After and never exceeds 20 s."""
+    return min(max(float(retry_after or 0.0), min(2 ** attempt, 8)), 20.0)
+
+def _retry_after(resp) -> float | None:
+    raw = resp.headers.get("retry-after") if getattr(resp, "headers", None) else None
+    if not raw: return None
+    try: return max(0.0, float(str(raw).strip()))
+    except ValueError: return None
+
 class ProviderError(Exception):
-    def __init__(self, kind: str, message: str, status: int | None = None):
+    def __init__(self, kind: str, message: str, status: int | None = None, retry_after: float | None = None):
         super().__init__(message)
-        self.kind, self.status = kind, status
+        self.kind, self.status, self.retry_after = kind, status, retry_after
 
 def _classify(status: int) -> str:
     if status in (401, 403): return "auth"
@@ -53,18 +90,17 @@ class ModelClient:
         ok, why = self.configured()
         if not ok: raise ProviderError("not_configured", why)
         base, model, timeout = self._cfg()
-        body: dict = {"model": model, "messages": messages, "temperature": temperature, "max_tokens": max_tokens}
-        if json_mode: body["response_format"] = {"type": "json_object"}
-        if on_delta: body["stream"] = True
         last: Exception | None = None
         for attempt in range(retries + 1):
+            body = _build_body(base, model, messages, temperature=temperature, max_tokens=max_tokens,
+                               json_mode=json_mode, stream=on_delta is not None)
             try:
                 async with httpx.AsyncClient(timeout=timeout) as c:
                     if on_delta:
                         out = []
                         async with c.stream("POST", base + "/chat/completions", headers=self._headers(), json=body) as r:
                             if r.status_code >= 400:
-                                raise ProviderError(_classify(r.status_code), (await r.aread()).decode()[:300], r.status_code)
+                                raise ProviderError(_classify(r.status_code), (await r.aread()).decode()[:300], r.status_code, _retry_after(r))
                             async for line in r.aiter_lines():
                                 if not line.startswith("data:"): continue
                                 payload = line[5:].strip()
@@ -76,21 +112,30 @@ class ModelClient:
                     r = await c.post(base + "/chat/completions", headers=self._headers(), json=body)
                     if r.status_code >= 400:
                         if json_mode and r.status_code == 400 and "response_format" in body:
-                            body.pop("response_format")  # provider lacks JSON mode: fall back to prompt-only JSON
+                            # The provider rejects JSON mode: remember it for this model and retry prompt-only.
+                            _JSON_MODE_BLOCKED.add((base, model))
+                            log.info("provider %s rejected response_format; falling back to prompt-only JSON", model)
                             continue
-                        raise ProviderError(_classify(r.status_code), r.text[:300], r.status_code)
+                        raise ProviderError(_classify(r.status_code), r.text[:300], r.status_code, _retry_after(r))
                     return r.json()["choices"][0]["message"].get("content") or ""
             except ProviderError as e:
                 last = e
-                if e.kind not in ("rate_limit", "server") or attempt == retries: raise
-                await asyncio.sleep(min(2 ** attempt, 8))
+                if e.kind not in ("rate_limit", "server") or attempt == retries:
+                    log.warning("provider %s -> %s (status %s): %s", model, e.kind, e.status, str(e)[:200])
+                    raise ProviderError(e.kind, _friendly(e.kind, str(e)), e.status, e.retry_after) from e
+                delay = _retry_delay(attempt, e.retry_after)
+                log.warning("provider %s -> %s (status %s); retry %d/%d in %.1fs", model, e.kind, e.status, attempt + 1, retries, delay)
+                await asyncio.sleep(delay)
             except httpx.TimeoutException as e:
                 last = ProviderError("timeout", f"Request timed out after {timeout:.0f}s")
-                if attempt == retries: raise last from e
+                if attempt == retries:
+                    log.warning("provider %s timed out after %.0fs", model, timeout)
+                    raise ProviderError("timeout", _friendly("timeout", str(last))) from e
+                await asyncio.sleep(_retry_delay(attempt))
             except httpx.HTTPError as e:
                 last = ProviderError("network", f"Network error: {type(e).__name__}")
                 if attempt == retries: raise last from e
-                await asyncio.sleep(min(2 ** attempt, 8))
+                await asyncio.sleep(_retry_delay(attempt))
         raise last or ProviderError("unknown", "unknown error")
 
     async def chat_json(self, messages: list[dict], **kw) -> dict:

@@ -293,7 +293,7 @@ class Scheduler:
         if plan.get("needs_synthesis") and done:
             try:
                 ev = [{"goal": s["goal"], "evidence": {k: v for k, v in evs[s["step_id"]].items() if k != "_result"}, "data": (evs[s["step_id"]].get("_result", {}).get("data"))} for s in done]
-                out = await c.planner.m.chat_json([{"role": "system", "content": "Write the final answer for the user from the EVIDENCE only. Never add facts absent from evidence; cite source URLs and retrieval times for time-sensitive facts; state limitations. Return JSON {\"summary\":\"...\"}."},
+                out = await c.planner.m.chat_json([{"role": "system", "content": "Write the final answer for the user from the EVIDENCE only. Never add facts absent from evidence; cite source URLs and retrieval times for time-sensitive facts; state limitations. Answer in the user's language and script (Bengali -> Bangla script, never romanised). Return JSON {\"summary\":\"...\"}."},
                                                    {"role": "user", "content": "Goal: " + task["goal"] + "\nEvidence: " + json.dumps(ev, default=str)[:12000]}], max_tokens=1500)
                 summary = (out.get("summary") or det) + ("\n\n" + det if bad else "")
             except ProviderError as e:

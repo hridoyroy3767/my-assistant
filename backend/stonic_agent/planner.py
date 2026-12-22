@@ -25,13 +25,14 @@ Rules:
 - Mark "sensitive":true for deleting many files, publishing/sending externally, purchases, account/security changes, or transferring sensitive data.
 - Set needs_synthesis=true when the final answer requires analysis/recommendation from gathered evidence (research, analytics, reports).
 - Be honest: if a tool is unavailable or a goal is impossible with these tools, say so in a reply instead of faking a plan.
+- Language: answer in the SAME language and script the user wrote in. Bengali -> Bengali in Bangla script (do not romanise it, do not answer in English); English -> English. Every "text"/"say" field follows this rule.
 Time now: {now} (epoch {epoch}). Desktop folders can be written as Desktop/, Documents/, Downloads/, Pictures/ prefixes.
 Sub-agents available: {subs}. If a separate sub-model is not configured, delegation may still run as an isolated worker on the primary model; do not claim delegation is impossible merely because the sub-model is empty."""
 
 REPLAN = """The earlier plan hit a problem. Using the EVIDENCE of completed steps and the failure reasons, return ONE JSON object:
  {"kind":"plan","say":"...","needs_synthesis":bool,"steps":[NEW STEPS ONLY, ids must be new e.g. r1_1, may depend on completed step ids]}
  or {"kind":"give_up","reason":"specific honest cause","text":"what was actually accomplished and what is blocked"}.
-Do NOT repeat steps that already completed. Change approach if the same approach failed."""
+Do NOT repeat steps that already completed. Change approach if the same approach failed. Keep the user's language and script in every text field."""
 
 def compact_tool(t) -> str:
     sp = t.spec(); props = sp["input_schema"].get("properties", {}); req = set(sp["input_schema"].get("required", []))
