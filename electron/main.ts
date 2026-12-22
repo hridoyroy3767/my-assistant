@@ -15,6 +15,16 @@ function dataRoot(): string {
 const ROOT = dataRoot();
 fs.mkdirSync(ROOT, { recursive: true });
 app.setPath("userData", path.join(ROOT, "electron"));
+
+// A stray main-process exception must not show a blocking "A JavaScript error occurred" dialog:
+// log it to logs/main-crash.log and keep the app (and its agent service) alive.
+const crashLog = path.join(ROOT, "logs", "main-crash.log");
+for (const ev of ["uncaughtException", "unhandledRejection"] as const) {
+  process.on(ev, (err: any) => {
+    try { fs.mkdirSync(path.dirname(crashLog), { recursive: true }); fs.appendFileSync(crashLog, `[${new Date().toISOString()}] ${ev}: ${err?.stack || err}\n`); } catch {}
+    console.error(ev, err);
+  });
+}
 app.setPath("sessionData", path.join(ROOT, "electron", "session"));
 
 if (!app.requestSingleInstanceLock()) { app.quit(); process.exit(0); }
@@ -120,7 +130,7 @@ function createWindow() {
   const wa = screen.getPrimaryDisplay().workAreaSize; const ratio = 1920 / 1024; let w = Math.min(wa.width, 1600); let h = Math.round(w / ratio); if (h > wa.height) { h = wa.height; w = Math.round(h * ratio); }
   win = new BrowserWindow({ width: w, height: h, minWidth: 1280, minHeight: 720, frame: false, backgroundColor: "#08090d", title: "Stonic AI", show: false, autoHideMenuBar: true,
     webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true, spellcheck: false, devTools: !app.isPackaged } });
-  win.once("ready-to-show", () => win?.show()); Menu.setApplicationMenu(null);
+  win.once("ready-to-show", () => win?.show()); win.once("closed", () => { win = null; }); Menu.setApplicationMenu(null);
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" })); win.webContents.on("will-navigate", (e) => e.preventDefault());
   win.on("maximize", () => send("win-state", { maximized: true })); win.on("unmaximize", () => send("win-state", { maximized: false }));
   win.loadFile(path.join(__dirname, "..", "dist", "index.html")); win.webContents.on("did-finish-load", () => send("service", { state: serviceState, detail: null }));
@@ -141,7 +151,11 @@ ipcMain.handle("save-json", async (e, name: string, data: unknown) => { if (e.se
 ipcMain.handle("info", (e) => e.sender === win?.webContents ? { version: app.getVersion(), electron: process.versions.electron, node: process.versions.node, chrome: process.versions.chrome, dataRoot: ROOT, packaged: app.isPackaged, service: serviceState, platform: process.platform } : null);
 ipcMain.handle("service-restart", async (e) => { if (e.sender !== win?.webContents) return; restarts = 0; try { child?.kill(); } catch {} await sleep(300); if (!child) startService(); });
 
-app.on("second-instance", () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
+app.on("second-instance", () => {
+  if (shuttingDown) return;                                       // already quitting: do not resurrect a window
+  if (!win || win.isDestroyed()) { createWindow(); return; }      // stale reference: build a fresh window instead of touching a destroyed one
+  if (win.isMinimized()) win.restore(); win.focus();
+});
 app.whenReady().then(async () => {
   session.defaultSession.setPermissionRequestHandler((_w, _p, cb) => cb(false)); // the renderer never needs mic/camera/etc.; audio is captured by the agent service
   session.defaultSession.webRequest.onHeadersReceived((d, cb) => cb({ responseHeaders: { ...d.responseHeaders, "Content-Security-Policy": ["default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; object-src 'none'"] } }));
@@ -149,8 +163,13 @@ app.whenReady().then(async () => {
 });
 let quitting = false;
 app.on("before-quit", async (e) => {
-  if (quitting) return; e.preventDefault(); quitting = true; shuttingDown = true; globalShortcut.unregisterAll(); hideOverlays();
-  try { if (serviceState === "ready") await api("POST", "/v1/agent/stop", undefined, 4000); } catch {}
-  await sleep(600); closeWs(); try { child?.kill(); } catch {} setTimeout(() => { try { child?.kill("SIGKILL"); } catch {} app.exit(0); }, 1500);
+  if (quitting) return; e.preventDefault(); quitting = true; shuttingDown = true;
+  try {
+    try { globalShortcut.unregisterAll(); } catch {}
+    hideOverlays();
+    try { if (serviceState === "ready") await api("POST", "/v1/agent/stop", undefined, 4000); } catch {}
+    await sleep(600); closeWs(); try { child?.kill(); } catch {}
+    setTimeout(() => { try { child?.kill("SIGKILL"); } catch {} try { app.exit(0); } catch {} }, 1500);
+  } catch { try { app.exit(0); } catch {} }
 });
 app.on("window-all-closed", () => app.quit());

@@ -21,6 +21,13 @@ def _classify(status: int) -> str:
     if 500 <= status < 600: return "server"
     return "bad_request"
 
+def _norm_model(m: str) -> str:
+    """Some providers (Google's OpenAI-compatibility layer) list model ids as 'models/<name>'
+    while their chat endpoint expects '<name>'. Treat both spellings as the same model so the
+    id the user clicks in the model list always works."""
+    m = (m or "").strip()
+    return m[len("models/"):] if m.startswith("models/") else m
+
 class ModelClient:
     def __init__(self, get_settings: Callable[[], dict], role: str):
         self.get_settings, self.role = get_settings, role  # role: "primary" | "sub"
@@ -29,7 +36,7 @@ class ModelClient:
     def _cfg(self):
         s = self.get_settings()
         model = s["primary_model"] if self.role == "primary" else (s["sub_model"] or "")
-        return s["provider_base_url"].rstrip("/"), model.strip(), float(s["request_timeout_s"])
+        return s["provider_base_url"].rstrip("/"), _norm_model(model), float(s["request_timeout_s"])
 
     def configured(self) -> tuple[bool, str]:
         base, model, _ = self._cfg()
@@ -87,8 +94,15 @@ class ModelClient:
         raise last or ProviderError("unknown", "unknown error")
 
     async def chat_json(self, messages: list[dict], **kw) -> dict:
-        text = await self.chat(messages, json_mode=True, **kw)
-        return parse_json(text)
+        try:
+            return parse_json(await self.chat(messages, json_mode=True, **kw))
+        except ProviderError as e:
+            if e.kind != "bad_output": raise
+            # A truncated / non-JSON answer is usually an exhausted token budget (thinking models
+            # count reasoning tokens against max_tokens). Retry once with twice the budget.
+            budget = min(int(kw.get("max_tokens") or 2048) * 2, 8192)
+            kw = {**kw, "max_tokens": budget}
+            return parse_json(await self.chat(messages, json_mode=True, **kw))
 
     async def list_models(self) -> list[str]:
         base, _, timeout = self._cfg()
@@ -105,7 +119,7 @@ class ModelClient:
         try:
             ids = await self.list_models()
             _, model, _ = self._cfg()
-            if ids and model not in ids:
+            if ids and model not in {_norm_model(i) for i in ids}:
                 self.last_health = {"ok": False, "role": self.role, "kind": "unknown_model",
                                     "error": f"Model ID '{model}' is not listed by the provider. Use Settings → List models."}
             else:
